@@ -18,6 +18,10 @@
 // They differ in two ways worth seeing at the bench: who PAYS can be a
 // different business from where the box GOES, and they are usually not paid
 // yet — so the card says when payment is due and has a "Mark paid" button.
+//
+// TRADE ME SALES (copied in at /flip-orders/trademe) sit here too. No invoice
+// goes out for them, but one can be awaiting payment, so they get the same
+// "Mark paid" button.
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
@@ -46,7 +50,7 @@ export default function FlipOrdersPage() {
     setLoading(true);
     const { data, error: e } = await supabase
       .from("flip_orders")
-      .select("session_id, created_at, invoice_number, name, email, phone, country, address, items, amount_total, shipping_amount, packed_at, consignment_id, tracking_number, shipping_source, shipping_carrier, channel, bill_to, due_date, paid_at, emailed, placed_via, customer_ref")
+      .select("session_id, created_at, invoice_number, name, email, phone, country, address, items, amount_total, shipping_amount, packed_at, consignment_id, tracking_number, shipping_source, shipping_carrier, channel, bill_to, due_date, paid_at, emailed, placed_via, customer_ref, trademe_buyer, trademe_listing_id")
       .order("created_at", { ascending: false })
       .limit(100);
     if (e) setError(e.message);
@@ -84,7 +88,7 @@ export default function FlipOrdersPage() {
     await load();
   }
 
-  // Recording that a trade invoice was paid. Only ever sets it; un-marking a
+  // Recording that a trade invoice or a Trade Me sale was paid. Only ever sets it; un-marking a
   // payment is rare enough to be a job for the database, not a button.
   async function markPaid(order) {
     if (!window.confirm(`Mark FLIP-${order.invoice_number} as paid?`)) return;
@@ -116,7 +120,7 @@ export default function FlipOrdersPage() {
   const sent = orders.filter((o) => o.packed_at);
   // Sent but not paid. On the bench list they'd vanish once packed, and an
   // unpaid invoice that nobody can see is money nobody chases.
-  const unpaid = orders.filter((o) => o.channel === "trade" && o.packed_at && !o.paid_at);
+  const unpaid = orders.filter((o) => (o.channel === "trade" || o.channel === "trademe") && o.packed_at && !o.paid_at);
 
   return (
     <main className="mx-auto max-w-3xl px-4 py-6 sm:py-8">
@@ -135,6 +139,9 @@ export default function FlipOrdersPage() {
           </Link>
           <Link href="/flip-orders/reports" className="text-sm font-medium text-red-700 underline">
             Reports
+          </Link>
+          <Link href="/flip-orders/trademe" className="rounded-lg border border-red-600 px-3 py-1.5 text-sm font-medium text-red-700 transition hover:bg-red-50">
+            Trade Me sale
           </Link>
           <Link href="/flip-orders/new" className="rounded-lg bg-red-600 px-3 py-1.5 text-sm font-medium text-white transition hover:bg-red-700">
             New trade order
@@ -188,15 +195,17 @@ export default function FlipOrdersPage() {
                 {unpaid.map((o) => (
                   <li key={o.session_id} className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm shadow-sm">
                     <span className="font-semibold text-zinc-900">{invoiceNo(o.invoice_number)}</span>
-                    <span className="truncate text-zinc-600">{o.bill_to?.business || o.name}</span>
+                    <span className="truncate text-zinc-600">{o.channel === "trademe" ? `Trade Me · ${o.trademe_buyer}` : o.bill_to?.business || o.name}</span>
                     <span className="text-zinc-900">{money(o.amount_total)}</span>
                     <DueNote order={o} />
-                    {!o.emailed && <span className="text-xs font-semibold text-amber-700">invoice not emailed</span>}
+                    {o.channel === "trade" && !o.emailed && <span className="text-xs font-semibold text-amber-700">invoice not emailed</span>}
                     <span className="ml-auto flex gap-2">
-                      <button onClick={() => sendInvoice(o)} disabled={busy === o.session_id}
-                        className="rounded-lg border border-zinc-300 px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50">
-                        {o.emailed ? "Resend invoice" : "Email invoice"}
-                      </button>
+                      {o.channel === "trade" && (
+                        <button onClick={() => sendInvoice(o)} disabled={busy === o.session_id}
+                          className="rounded-lg border border-zinc-300 px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50">
+                          {o.emailed ? "Resend invoice" : "Email invoice"}
+                        </button>
+                      )}
                       <button onClick={() => markPaid(o)} disabled={busy === o.session_id}
                         className="rounded-lg border border-green-600 px-2.5 py-1 text-xs font-medium text-green-700 hover:bg-green-50 disabled:opacity-50">
                         Mark paid
@@ -263,11 +272,13 @@ function DueNote({ order: o }) {
 function OrderCard({ order: o, busy, onPack, onPaid, onSend }) {
   const addr = o.address || {};
   const trade = o.channel === "trade";
+  const tm = o.channel === "trademe";
   // The shop records HOW it decided an address was rural, because Craig has to
   // know whether to trust it before he books the ticket. Shown for the same
   // reason here.
   const ruralNote =
     addr.rural && trade ? "marked rural on the trade order"
+    : addr.rural && tm ? "marked rural when the sale was entered"
     : addr.rural && addr.ruralWhy === "declared" ? "customer ticked the rural box"
     : addr.rural && addr.ruralWhy === "address" ? "RD number in the address"
     : addr.rural ? "rural postcode"
@@ -279,6 +290,9 @@ function OrderCard({ order: o, busy, onPack, onPaid, onSend }) {
         <span className="text-sm font-extrabold text-zinc-900">{invoiceNo(o.invoice_number)}</span>
         {trade && (
           <span className="rounded bg-zinc-900 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">Trade</span>
+        )}
+        {tm && (
+          <span className="rounded bg-sky-600 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">Trade Me</span>
         )}
         {o.placed_via === "portal" && (
           <span className="rounded bg-yellow-300 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-zinc-900">Ordered online</span>
@@ -303,9 +317,22 @@ function OrderCard({ order: o, busy, onPack, onPaid, onSend }) {
         </p>
       )}
 
+      {tm && (
+        <p className="mt-1 text-xs text-zinc-600">
+          Trade Me buyer <b>{o.trademe_buyer}</b>
+          {o.trademe_listing_id && (
+            <> · listing{" "}
+              <a href={`https://www.trademe.co.nz/a/marketplace/listing/${o.trademe_listing_id}`} target="_blank" rel="noreferrer" className="underline">
+                {o.trademe_listing_id}
+              </a>
+            </>
+          )}
+        </p>
+      )}
+
       <div className="mt-2 text-sm text-zinc-600">
         {addr.collect ? <b>Customer collects from the workshop</b> : (addr.formatted || "No address recorded")}
-        {addr.typed && !trade && (
+        {addr.typed && o.channel === "web" && (
           <span className="ml-1 text-xs font-semibold text-amber-700">
             — typed in by the customer, check it
           </span>
@@ -337,12 +364,18 @@ function OrderCard({ order: o, busy, onPack, onPaid, onSend }) {
 
       <div className="mt-3 flex flex-wrap items-center gap-3 border-t border-zinc-100 pt-3">
         <div className="text-xs text-zinc-500">
-          {money(o.amount_total)} {trade ? "invoiced" : "paid"}
+          {money(o.amount_total)} {trade ? "invoiced" : tm ? "Trade Me sale" : "paid"}
           {o.shipping_amount ? ` · ${money(o.shipping_amount)} freight` : ""}
           {o.shipping_carrier ? ` (${o.shipping_carrier})` : ""}
-          {trade && <> · <DueNote order={o} /></>}
+          {(trade || tm) && <> · <DueNote order={o} /></>}
           {trade && !o.emailed && <span className="font-semibold text-amber-700"> · invoice not emailed</span>}
         </div>
+        {tm && !o.paid_at && (
+          <button onClick={onPaid} disabled={busy}
+            className="rounded-lg border border-green-600 px-2.5 py-1 text-xs font-medium text-green-700 hover:bg-green-50 disabled:opacity-50">
+            Mark paid
+          </button>
+        )}
         {trade && (
           <div className="flex gap-2">
             <button onClick={onSend} disabled={busy}

@@ -62,7 +62,7 @@ const isAppleTouch = () =>
   typeof navigator !== "undefined" &&
   (/iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
 
-const COLS = "session_id, created_at, invoice_number, name, email, phone, country, address, items, amount_total, shipping_amount, packed_at, consignment_id, tracking_number, label_fetched_at, label_error, shipping_carrier, channel, bill_to, paid_at, shipping_ex_gst";
+const COLS = "session_id, created_at, invoice_number, name, email, phone, country, address, items, amount_total, shipping_amount, packed_at, consignment_id, tracking_number, label_fetched_at, label_error, shipping_carrier, channel, bill_to, paid_at, shipping_ex_gst, trademe_buyer";
 
 const money = (cents) => "$" + (Number(cents || 0) / 100).toFixed(2);
 
@@ -76,6 +76,7 @@ const BUSINESS = {
 function derive(order) {
   const a = order.address || {};
   const trade = order.channel === "trade";
+  const tm = order.channel === "trademe";
   // A trade order the customer picks up has no address and no courier. The
   // sheet still prints — it is the pick list — but the top half says who is
   // collecting instead of pretending there's somewhere to send it.
@@ -103,7 +104,11 @@ function derive(order) {
         // paid" would be untrue. The freight figure is what the packer checks
         // the ticket against.
         ? `Trade order · freight at cost ${money(order.shipping_ex_gst)} + GST`
-        : `Freight charged ${money(order.shipping_amount)} of ${money(order.amount_total)} paid`;
+        : tm
+          // A Trade Me sale may not be paid yet, and the chocks ship free.
+          ? `Trade Me sale to ${order.trademe_buyer} · ` +
+            (order.shipping_amount ? `shipping charged ${money(order.shipping_amount)}` : "free shipping")
+          : `Freight charged ${money(order.shipping_amount)} of ${money(order.amount_total)} paid`;
   const tradeFor = trade && order.bill_to?.business && order.bill_to.business !== order.name
     ? `Trade order for ${order.bill_to.business}` : null;
   return { a, trade, collect, sender, addressLines, orderedLine, freightLine, tradeFor };
