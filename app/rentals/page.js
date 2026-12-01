@@ -15,6 +15,13 @@
 // invoice is made 3 days before its period starts and waits under Awaiting
 // approval. When someone leaves, set an end date, as for a unit.
 //
+// CATCH-UP INVOICES (migration 0100). The morning run only invoices periods
+// starting within 3 days of today, so a tenancy entered late would never have
+// its first month(s) billed. Saving one whose start date is more than 3 days
+// gone offers to make those invoices there and then
+// (backfill_rental_agreement), dated today, waiting under Awaiting approval.
+// It is a one-off on save, never nightly, so a discarded one stays discarded.
+//
 // They were first built in arrears, with a "Stop" button that charged up to
 // today (stop_rental() in the database). That code stays for any agreement
 // still marked in_arrears, but new car parks are no longer made that way.
@@ -159,12 +166,54 @@ export default function RentalsPage() {
       on_hold: !!form.on_hold,
       notes: form.notes || null,
     };
-    const { error } = editingId
-      ? await supabase.from("rental_agreements").update(payload).eq("id", editingId)
-      : await supabase.from("rental_agreements").insert(payload);
+    const prevStart = editingId ? agreements.find((a) => a.id === editingId)?.start_date : null;
+    const { data: saved, error } = editingId
+      ? await supabase.from("rental_agreements").update(payload).eq("id", editingId).select("id").single()
+      : await supabase.from("rental_agreements").insert(payload).select("id").single();
     if (error) { setError(error.message); return; }
+
+    // Entered late? The morning run won't reach back for the time already
+    // gone, so offer to invoice it now. Only for a new tenancy, or one whose
+    // start date was just moved, so editing an old one never asks.
+    const unitName = unitById(form.unit_id)?.name || "this tenancy";
+    const late = !form.on_hold && daysBetween(form.start_date, nzToday()) > 3 && (!editingId || prevStart !== form.start_date);
     cancelEdit();
+    if (late && saved?.id && window.confirm(
+      `${unitName} started on ${nzDate(form.start_date)}, more than 3 days ago, so the automatic run won't invoice the time already gone.\n\n` +
+      `Make catch-up invoices now, from ${nzDate(form.start_date)} up to this week? They'll be dated today and wait under Awaiting approval for you to check and send.`
+    )) {
+      await catchUp(saved.id, unitName);
+    }
     load();
+  }
+
+  // Makes the invoices a late-entered tenancy missed, then files their PDFs.
+  async function catchUp(agreementId, unitName) {
+    setError(null); setNotice(null);
+    const { data: made, error } = await supabase.rpc("backfill_rental_agreement", { p_agreement_id: agreementId });
+    if (error) { setError(error.message); return; }
+    const unfiled = await fileInvoices(made);
+    const total = (made || []).reduce((t, i) => t + Number(i.total || 0), 0);
+    setNotice(
+      (made || []).length === 0
+        ? `Nothing to catch up for ${unitName}: every period so far is already invoiced.`
+        : `${(made || []).length === 1 ? "1 catch-up invoice" : (made || []).length + " catch-up invoices"} for ${unitName}, ${money(total)} in all, waiting under Awaiting approval.` +
+          (unfiled.length ? ` The PDF for ${unfiled.join(", ")} didn't build; tonight's run will file it.` : "")
+    );
+  }
+
+  // File each new invoice's PDF now, so it can be approved straight away
+  // rather than after tonight's run. Returns the numbers that didn't build.
+  async function fileInvoices(made) {
+    const { data: { session } } = await supabase.auth.getSession();
+    const unfiled = [];
+    for (const inv of made || []) {
+      const { data: res, error: fErr } = await supabase.functions.invoke("generate-rental-invoices", {
+        body: { rebuildInvoiceId: inv.id, accessToken: session?.access_token || null },
+      });
+      if (fErr || res?.error) unfiled.push("#" + String(inv.invoice_number).padStart(5, "0"));
+    }
+    return unfiled;
   }
 
   // Only for a tenancy entered by mistake. One that has ever been invoiced is
@@ -244,16 +293,7 @@ export default function RentalsPage() {
     const { data: made, error } = await supabase.rpc("stop_rental", { p_agreement_id: a.id });
     if (error) { setStopping(null); setError(error.message); return; }
 
-    // File each new invoice's PDF now, so it can be approved straight away
-    // rather than after tonight's run.
-    const { data: { session } } = await supabase.auth.getSession();
-    const unfiled = [];
-    for (const inv of made || []) {
-      const { data: res, error: fErr } = await supabase.functions.invoke("generate-rental-invoices", {
-        body: { rebuildInvoiceId: inv.id, accessToken: session?.access_token || null },
-      });
-      if (fErr || res?.error) unfiled.push("#" + String(inv.invoice_number).padStart(5, "0"));
-    }
+    const unfiled = await fileInvoices(made);
     setStopping(null);
     const total = (made || []).reduce((t, i) => t + Number(i.total || 0), 0);
     setNotice(
