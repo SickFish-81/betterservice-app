@@ -22,6 +22,12 @@
 // (backfill_rental_agreement), dated today, waiting under Awaiting approval.
 // It is a one-off on save, never nightly, so a discarded one stays discarded.
 //
+// FIRST INVOICE NOW. A tenancy starting today or within 3 days would otherwise
+// get its first invoice from the next morning run. Saving one offers to make
+// it straight away (generate_rental_invoice, the morning run's own function),
+// so Craig can approve and send it the same day. The morning run then sees
+// that period is already invoiced and skips it.
+//
 // They were first built in arrears, with a "Stop" button that charged up to
 // today (stop_rental() in the database). That code stays for any agreement
 // still marked in_arrears, but new car parks are no longer made that way.
@@ -184,7 +190,42 @@ export default function RentalsPage() {
     )) {
       await catchUp(saved.id, unitName);
     }
+
+    // Starting about now? Offer the first invoice today instead of tomorrow
+    // morning, so it can be approved and sent on the day.
+    const gap = daysBetween(nzToday(), form.start_date);   // negative = already started
+    const soon = !form.on_hold && gap >= -3 && gap <= 3 && (!editingId || prevStart !== form.start_date);
+    if (soon && saved?.id && window.confirm(
+      `Make the first invoice for ${unitName} now?\n\n` +
+      `It covers the period from ${nzDate(form.start_date)}, is dated today, and waits under Awaiting approval so you can send it straight away. ` +
+      `Otherwise it's made by tomorrow morning's run.`
+    )) {
+      await firstInvoiceNow(saved.id, form.start_date, unitName);
+    }
     load();
+  }
+
+  // The first period's invoice, made now by the same function the morning run
+  // uses. It returns nothing if the period is already invoiced or on hold.
+  async function firstInvoiceNow(agreementId, periodStart, unitName) {
+    setError(null); setNotice(null);
+    const { data: inv, error } = await supabase.rpc("generate_rental_invoice", {
+      p_agreement_id: agreementId, p_period_start: periodStart,
+    });
+    if (error) { setError(error.message); return; }
+    if (!inv?.id) { setNotice(`The first period for ${unitName} is already invoiced.`); return; }
+    // The generator dates rent 3 days before its period; made on the day, it
+    // is dated today, and its due date follows in the database.
+    const today = nzToday();
+    if (inv.issued_date && inv.issued_date < today) {
+      const { error: dErr } = await supabase.from("invoices").update({ issued_date: today }).eq("id", inv.id);
+      if (dErr) { setError("The invoice was made, but its date couldn't be set to today: " + dErr.message); }
+    }
+    const unfiled = await fileInvoices([inv]);
+    setNotice(
+      `First invoice for ${unitName}, ${money(inv.total)}, is waiting under Awaiting approval. Approve it there to send it now.` +
+      (unfiled.length ? ` Its PDF didn't build; tonight's run will file it.` : "")
+    );
   }
 
   // Makes the invoices a late-entered tenancy missed, then files their PDFs.
