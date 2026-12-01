@@ -10,12 +10,14 @@
 // many days instead: 7 for weekly, 3 for a short stay. The rate box holds the
 // charge for one of those periods.
 //
-// Car parks are billed IN ARREARS: each invoice is made the day after a period
-// ends, for what was used. "Stop" (Ben: "Craig should be able to 'stop' the
-// rental on the spot, and it charge up to that time") ends the parking today
-// and makes the last invoice there and then, for the days so far: 3 days of a
-// $50 week is $21.42. stop_rental() in the database does the work; this page
-// then files the invoice's PDF, so it's ready under Awaiting approval.
+// Car parks are billed IN ADVANCE, the same as the units (Craig, 1 Dec 2026:
+// "a month in advance then rolling invoices, like we have already"). Each
+// invoice is made 3 days before its period starts and waits under Awaiting
+// approval. When someone leaves, set an end date, as for a unit.
+//
+// They were first built in arrears, with a "Stop" button that charged up to
+// today (stop_rental() in the database). That code stays for any agreement
+// still marked in_arrears, but new car parks are no longer made that way.
 //
 // The rent held here is what the tenant actually pays: GST-INCLUSIVE, because
 // that is what their automatic payment is set to. The invoice generator
@@ -150,7 +152,8 @@ export default function RentalsPage() {
       // A car park has no power, and is billed by days; a unit is monthly.
       power_charge_incl_gst: parking ? 0 : Number(form.power_charge_incl_gst) || 0,
       period_days: days,
-      in_arrears: parking,
+      // Car parks are billed in advance, like the units (Craig, 1 Dec).
+      in_arrears: false,
       start_date: form.start_date,
       end_date: form.end_date || null,
       on_hold: !!form.on_hold,
@@ -389,7 +392,7 @@ export default function RentalsPage() {
         </div>
         {formParking && (
           <p className="-mt-1 text-xs text-zinc-500">
-            Monthly unless you pick a number of days (7 = weekly). Charged after each period, for the days used. When they leave, press <strong>stop</strong> on the car park and they&apos;re charged up to today.
+            Monthly unless you pick a number of days (7 = weekly). Charged in advance, like the units: each invoice is made 3 days before the period starts. When they leave, set an end date.
           </p>
         )}
         {billTotal > 0 && (
